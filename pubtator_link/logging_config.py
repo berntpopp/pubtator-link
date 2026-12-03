@@ -6,7 +6,8 @@ StackInfoRenderer → set_exc_info → static fields``) rendered as JSON in
 production or via ``ConsoleRenderer`` in development (selected by ``LOG_FORMAT``).
 The ``asgi-correlation-id`` request id is surfaced onto every log event through
 ``merge_contextvars`` (the ``CorrelationIdMiddleware`` binds it per request in
-``server_manager``). Streamable HTTP only — there is no stdio stream routing.
+``server_manager``). Logs route to ``sys.stderr`` so ``sys.stdout`` stays clean
+for stdio MCP JSON-RPC.
 """
 
 import logging
@@ -70,7 +71,7 @@ def configure_logging() -> FilteringBoundLogger:
     """Configure structured logging and return the package logger."""
     use_colors = (
         settings.log_format != "json"
-        and sys.stdout.isatty() is not False
+        and sys.stderr.isatty() is not False
         and "NO_COLOR" not in os.environ
     )
 
@@ -86,11 +87,11 @@ def configure_logging() -> FilteringBoundLogger:
         wrapper_class=structlog.make_filtering_bound_logger(
             getattr(logging, settings.log_level.upper())
         ),
-        logger_factory=structlog.WriteLoggerFactory(sys.stdout),
+        logger_factory=structlog.WriteLoggerFactory(sys.stderr),
         cache_logger_on_first_use=True,
     )
 
-    handler = logging.StreamHandler(sys.stdout)
+    handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(stdlib_formatter(renderer))
     logging.basicConfig(handlers=[handler], level=getattr(logging, settings.log_level.upper()))
 
