@@ -10,6 +10,7 @@ from structlog.typing import FilteringBoundLogger
 
 from ..config import APIConfig, TextProcessingConfig, api_config, text_processing_config
 from ..logging_config import log_api_request, log_rate_limit_event
+from ..services.upstream_http import make_origin_guard_hook
 from .retry import RetryAttemptMetadata, RetryPolicy, call_with_retries
 from .text_annotation_polling import (
     TRANSIENT_TEXT_ANNOTATION_STATUS_CODES,
@@ -110,13 +111,7 @@ class PubTator3Client:
         text_config: TextProcessingConfig = text_processing_config,
         logger: FilteringBoundLogger | None = None,
     ):
-        """Initialize PubTator3 API client.
-
-        Args:
-            config: API configuration
-            text_config: Text processing configuration
-            logger: Optional logger instance
-        """
+        """Initialize PubTator3 API client."""
         self.config = config
         self.text_config = text_config
         self.logger = logger
@@ -124,7 +119,14 @@ class PubTator3Client:
         # Rate limiter based on API guidelines (max 3 requests/second)
         self.rate_limiter = RateLimiter(rate=config.rate_limit_per_second)
 
-        # HTTP client with appropriate headers
+        # HTTP client with appropriate headers and bounded same-origin HTTPS redirects
+        origin_guard = make_origin_guard_hook(
+            config.base_url,
+            lambda req: PubTatorAPIError(
+                f"Refused request to disallowed origin: {req.url.scheme}://{req.url.host}",
+                terminal_reason="disallowed_origin",
+            ),
+        )
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(config.timeout),
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
@@ -133,6 +135,8 @@ class PubTator3Client:
                 "Accept": "application/json",
             },
             follow_redirects=True,
+            max_redirects=5,
+            event_hooks={"request": [origin_guard]},
         )
 
         # Text processing client (different endpoint)
@@ -585,12 +589,5 @@ class PubTator3Client:
         )
 
     async def get_annotation_results(self, session_id: str) -> dict[str, Any]:
-        """Alias for retrieve_text_annotation to match test expectations.
-
-        Args:
-            session_id: Session ID from submission
-
-        Returns:
-            Annotation results or status
-        """
+        """Alias for retrieve_text_annotation to match test expectations."""
         return await self.retrieve_text_annotation(session_id)

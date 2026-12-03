@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [8.0.3] - 2026-12-03
+
+### Security & Reliability
+
+- Bounded same-origin HTTPS redirects (`max_redirects=5` with an origin guard hook) on `PubTator3Client`, and switched `SafeUrlFetcher` DNS resolution to non-blocking `loop.getaddrinfo`.
+- Bounded memory usage in `InboundRateLimitMiddleware` (LRU client cap + periodic stale pruning) and added `TTLCache` bounds to `DoiPmidResolver` and `NcbiPublicationMetadataClient`.
+- Standardized default upstream `httpx.AsyncClient` connection limits/timeouts across NCBI discovery, metadata, and ClinVar services, and ensured `ClinVarService.close()` runs on shutdown/error.
+
+### Changed
+
+- Updated `python:3.14-slim` base image digest and pinned container `app` UID/GID to `999:999` in `docker/Dockerfile`; removed `user: root` from `docker/docker-compose.dev.yml`.
+- Removed unused runtime dependencies (`orjson`, `beautifulsoup4`, `lxml`).
+- Updated vendored conformance checks for RFC 3339 UTC-Z timestamps, split CI static checks (`lint-all`) from coverage runs, added workflow timeouts and `container-release.yml` concurrency guard, and removed legacy `release.yml`.
+
 ## [8.0.2] - 2026-11-26
 
 ### Fixed

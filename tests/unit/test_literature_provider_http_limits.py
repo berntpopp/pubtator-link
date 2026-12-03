@@ -52,3 +52,28 @@ def test_upstream_http_helper_returns_bounded_client_with_limits() -> None:
     assert DEFAULT_LIMITS.max_connections <= 50
     client = default_async_client()
     assert client.timeout.connect is not None
+
+
+@pytest.mark.asyncio
+async def test_ncbi_and_clinvar_clients_use_bounded_default_async_client() -> None:
+    from pubtator_link.services.clinvar import ClinVarService
+    from pubtator_link.services.ncbi_discovery import NcbiDiscoveryClient
+    from pubtator_link.services.publication_metadata import NcbiPublicationMetadataClient
+
+    clinvar = ClinVarService()
+    discovery = NcbiDiscoveryClient()
+    metadata = NcbiPublicationMetadataClient()
+    try:
+        for http_client in (clinvar.http_client, discovery._client, metadata._http_client):
+            assert isinstance(http_client, httpx.AsyncClient)
+            assert http_client.timeout.connect is not None
+            assert http_client.timeout.connect <= 10.0
+            assert http_client.timeout.read is not None
+            assert http_client.timeout.read <= 60.0
+            pool = http_client._transport._pool
+            assert pool._max_connections <= 50
+            assert pool._max_keepalive_connections <= 10
+    finally:
+        await clinvar.close()
+        await discovery.close()
+        await metadata.close()

@@ -2,7 +2,7 @@
 
 import json
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -142,13 +142,22 @@ class RequestSizeLimitMiddleware:
 class InboundRateLimitMiddleware:
     """Apply a simple per-client 60-second inbound HTTP request limit."""
 
+    _PRUNE_INTERVAL_SECONDS = 30.0
+
     def __init__(
-        self, app: ASGIApp, *, requests_per_minute: int, trust_proxy_headers: bool = False
+        self,
+        app: ASGIApp,
+        *,
+        requests_per_minute: int,
+        trust_proxy_headers: bool = False,
+        max_clients: int = 10_000,
     ) -> None:
         self.app = app
         self.requests_per_minute = requests_per_minute
         self.trust_proxy_headers = trust_proxy_headers
-        self.requests: defaultdict[str, deque[float]] = defaultdict(deque)
+        self.max_clients = max_clients
+        self.requests: OrderedDict[str, deque[float]] = OrderedDict()
+        self._last_prune: float = float("-inf")
 
     def _client_ip(self, scope: Scope) -> str:
         if self.trust_proxy_headers:
@@ -178,9 +187,18 @@ class InboundRateLimitMiddleware:
             return
 
         now = time.monotonic()
-        self._prune_stale_clients(now)
+        if now - self._last_prune >= self._PRUNE_INTERVAL_SECONDS:
+            self._prune_stale_clients(now)
+            self._last_prune = now
         client_ip = self._client_ip(scope)
-        timestamps = self.requests[client_ip]
+        timestamps = self.requests.get(client_ip)
+        if timestamps is None:
+            while len(self.requests) >= self.max_clients:
+                self.requests.popitem(last=False)
+            timestamps = deque()
+            self.requests[client_ip] = timestamps
+        else:
+            self.requests.move_to_end(client_ip)
         while timestamps and now - timestamps[0] >= 60:
             timestamps.popleft()
 

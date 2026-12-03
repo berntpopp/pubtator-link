@@ -28,8 +28,5 @@ services:
         pubtator-link serve --transport unified --host 0.0.0.0 --port 8000 --dev
       "
 
-    # Override user to root for development (to avoid permission issues)
-    user: root
-
     # Working directory
     working_dir: /home/app/web

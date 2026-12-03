@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal, Protocol
 
 import httpx
+from cachetools import TTLCache
 from defusedxml import ElementTree
 
 from pubtator_link.api.retry import RetryPolicy, call_with_retries
@@ -21,6 +23,7 @@ from pubtator_link.models.review_rerag import CoverageReason, CoverageTier
 from pubtator_link.services.ncbi_discovery import NCBI_EUTILS_BASE_URL
 from pubtator_link.services.ncbi_eutils_rate import eutils_get
 from pubtator_link.services.provenance import record_fetch, utc_now
+from pubtator_link.services.upstream_http import default_async_client
 
 QueryParamValue = str | int | float | bool | None
 QueryParams = Mapping[str, QueryParamValue | Sequence[QueryParamValue]]
@@ -189,25 +192,31 @@ class NcbiPublicationMetadataClient:
         *,
         timeout: float = 20.0,
         tool_name: str = "publication_metadata",
+        cache_maxsize: int = 2048,
+        cache_ttl: float = 3600.0,
     ) -> None:
-        self._http_client = http_client or httpx.AsyncClient()
+        self._http_client = http_client or default_async_client()
         self._owns_client = http_client is None
         self._timeout = timeout
         self._tool_name = tool_name
         self._retry_policy = RetryPolicy()
-        self._esummary_cache: dict[str, dict[str, Any]] = {}
-        self._esummary_fetched_at: dict[str, str] = {}
+        self._esummary_cache: TTLCache[str, tuple[dict[str, Any], str]] = TTLCache(
+            maxsize=cache_maxsize,
+            ttl=cache_ttl,
+        )
 
     async def close(self) -> None:
         if self._owns_client:
             await self._http_client.aclose()
 
     async def fetch_esummary(self, pmids: list[str]) -> dict[str, dict[str, Any]]:
-        cached = {
-            pmid: self._esummary_cache[pmid] for pmid in pmids if pmid in self._esummary_cache
-        }
-        for pmid in cached:  # a cached record keeps its original fetch time
-            record_fetch(self._esummary_fetched_at[pmid])
+        cached: dict[str, dict[str, Any]] = {}
+        for pmid in pmids:
+            entry = self._esummary_cache.get(pmid)
+            if entry is not None:
+                cached_record, cached_fetched_at = entry
+                cached[pmid] = copy.deepcopy(cached_record)
+                record_fetch(cached_fetched_at)  # a cached record keeps its original fetch time
         missing_pmids = [pmid for pmid in pmids if pmid not in cached]
         if not missing_pmids:
             return cached
@@ -226,9 +235,8 @@ class NcbiPublicationMetadataClient:
             pmid_key = str(pmid)
             record = result.get(pmid_key)
             if isinstance(record, dict) and "error" not in record:
+                self._esummary_cache[pmid_key] = (copy.deepcopy(record), fetched_at)
                 records[pmid_key] = record
-                self._esummary_cache[pmid_key] = record
-                self._esummary_fetched_at[pmid_key] = fetched_at
         return records
 
     async def fetch_mesh_headings(self, pmids: list[str]) -> dict[str, list[str]]:

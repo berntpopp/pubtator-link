@@ -1,4 +1,4 @@
-.PHONY: help install install-embeddings lock upgrade sync format format-check lint lint-ci lint-fix lint-loc lint-readme typecheck typecheck-fast typecheck-stop typecheck-fresh test test-fast test-unit test-integration test-cov test-all check ci-local precommit clean dev serve benchmark-smoke benchmark-pubmedqa benchmark-bioasq benchmark-compare db-init embeddings-model embeddings-backfill eval-rerank docker-build docker-up docker-down docker-logs docker-prod-config docker-npm-config
+.PHONY: help install install-embeddings lock upgrade sync format format-check lint lint-ci lint-fix lint-loc lint-readme lint-all typecheck typecheck-fast typecheck-stop typecheck-fresh test test-fast test-unit test-integration test-cov test-all check ci-local precommit clean dev serve benchmark-smoke benchmark-pubmedqa benchmark-bioasq benchmark-compare db-init embeddings-model embeddings-backfill eval-rerank docker-build docker-up docker-down docker-logs docker-prod-config docker-npm-config
 
 DOCKER_COMPOSE := $(shell if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then echo "docker compose"; elif command -v docker-compose >/dev/null 2>&1; then echo "docker-compose"; else echo "docker compose"; fi)
 
@@ -92,6 +92,8 @@ test-cov: ## Run tests with coverage
 test-all: test-cov ## Alias for full test run with coverage
 
 check: format lint ## Format and lint
+
+lint-all: format-check lint-ci lint-loc lint-readme typecheck-fast ## Run all static checks without pytest
 
 ci-local: format-check lint-ci lint-loc lint-readme typecheck-fast test-fast ## Run fast local CI-equivalent checks
 

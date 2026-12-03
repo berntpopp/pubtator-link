@@ -334,8 +334,12 @@ async def _cleanup_discovery_dependencies() -> None:
         _crossref_client = None
         await crossref_client.close()
 
+    if _clinvar_service:
+        clinvar_service = _clinvar_service
+        _clinvar_service = None
+        await clinvar_service.close()
+
     _corpus_suggestion_service = None
-    _clinvar_service = None
     _variant_evidence_service = None
     _citation_graph_service = None
     _related_evidence_service = None

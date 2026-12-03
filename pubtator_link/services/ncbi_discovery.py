@@ -37,6 +37,7 @@ from pubtator_link.services.ncbi_id_conversion import (
     map_article_ids_individually,
 )
 from pubtator_link.services.ncbi_mesh import lookup_mesh_descriptors
+from pubtator_link.services.upstream_http import default_async_client
 
 NCBI_EUTILS_BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 NCBI_ID_CONVERTER_BASE_URL = "https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/"
@@ -110,7 +111,7 @@ class NcbiDiscoveryClient:
         id_converter_url: str = NCBI_ID_CONVERTER_BASE_URL,
         retry_policy: RetryPolicy | None = None,
     ) -> None:
-        self._client = http_client or httpx.AsyncClient()
+        self._client = http_client or default_async_client()
         self._owns_client = http_client is None
         self.base_url = base_url.rstrip("/")
         self.id_converter_url = id_converter_url

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pubtator-link"
-version = "8.0.2"
+version = "8.0.3"
 description = "A unified server for the PubTator3 biomedical literature API with MCP integration"
 readme = "README.md"
 authors = [
@@ -31,9 +31,6 @@ dependencies = [
     "httpx>=0.28.0,<1.0.0",
     "async-lru>=2.0.4,<3.0.0",
     "structlog>=26.1.0,<27.0.0",
-    "orjson>=3.12.0,<4.0.0",
-    "beautifulsoup4>=4.15.0,<5.0.0",
-    "lxml>=6.1.1,<7.0.0",
     "rich>=15.0.0,<16.0.0",
     "typer>=0.27.1,<1.0.0",
     "mcp[cli]>=2.3.0,<3.0.0",

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from pubtator_link.models.variants import NormalizedVariant, SourceClassification
 from pubtator_link.services.ncbi_eutils_rate import eutils_get
+from pubtator_link.services.upstream_http import default_async_client
 
 CLINVAR_EUTILS_BASE_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 _HGVS_FIELDS = ("title", "variation_name", "cdna_change", "protein_change", "aliases")
@@ -75,8 +76,14 @@ class ClinVarService:
         *,
         base_url: str = CLINVAR_EUTILS_BASE_URL,
     ) -> None:
-        self.http_client = http_client or httpx.AsyncClient(timeout=20.0)
+        self.http_client: ClinVarHttpClient = http_client or default_async_client()
+        self._owns_client = http_client is None
         self.base_url = base_url.rstrip("/")
+
+    async def close(self) -> None:
+        """Close the underlying HTTP client if owned by this service."""
+        if self._owns_client and isinstance(self.http_client, httpx.AsyncClient):
+            await self.http_client.aclose()
 
     async def lookup(
         self,

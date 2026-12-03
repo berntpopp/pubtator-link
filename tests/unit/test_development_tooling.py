@@ -270,7 +270,7 @@ def test_github_actions_workflows_exist_and_use_make_targets() -> None:
     )
     ci_commands = {step.get("run") for step in quality_job["steps"]}
     assert "uv sync --group dev --extra embeddings --frozen" in ci_commands
-    assert "make ci-local" in ci_commands
+    assert "make lint-all" in ci_commands
     assert "make test-cov" in ci_commands
 
     assert container_ci["permissions"] == {}
@@ -323,29 +323,12 @@ def test_github_actions_workflows_exist_and_use_make_targets() -> None:
     )
 
 
-def test_release_service_token_is_scoped_to_compose_validation() -> None:
-    release = _workflow(".github/workflows/release.yml")
-    assert "PUBTATOR_LINK_MCP_SERVICE_TOKEN" not in (release.get("env") or {})
-    allowed_steps = {"Validate production Compose config", "Validate NPM Compose config"}
-    token_steps: set[str] = set()
-    for job in release["jobs"].values():
-        assert "PUBTATOR_LINK_MCP_SERVICE_TOKEN" not in (job.get("env") or {})
-        for step in job["steps"]:
-            step_env = step.get("env") or {}
-            if "PUBTATOR_LINK_MCP_SERVICE_TOKEN" in step_env:
-                token_steps.add(step.get("name", ""))
-                assert step.get("name") in allowed_steps
-                assert step_env["PUBTATOR_LINK_MCP_SERVICE_TOKEN"]
-
-    assert token_steps == allowed_steps
-
-
 def test_github_actions_are_sha_pinned_with_uv_version() -> None:
     workflows = [
         _workflow(".github/workflows/ci.yml"),
+        _workflow(".github/workflows/conformance.yml"),
         _workflow(".github/workflows/container-ci.yml"),
         _workflow(".github/workflows/container-release.yml"),
-        _workflow(".github/workflows/release.yml"),
         _workflow(".github/workflows/security.yml"),
     ]
     action_ref_pattern = re.compile(r"^[^@]+@[0-9a-f]{40}$")
@@ -448,19 +431,6 @@ def test_container_security_workflow_generates_scan_and_sbom_artifacts() -> None
         job["uses"] == "berntpopp/genefoundry-router/.github/workflows/_container-ci.yml@"
         "2cd86e35373cc7b1bdd8686ed9c69ca584b00ed9"
     )
-
-
-def test_release_workflow_validates_tagged_builds_without_publishing() -> None:
-    workflow = _workflow(".github/workflows/release.yml")
-    release_job = workflow["jobs"]["release-validation"]
-    commands = {step.get("run") for step in release_job["steps"]}
-
-    assert workflow["permissions"] == {"contents": "read"}
-    assert release_job["name"] == "Release validation"
-    assert "make ci-local" in commands
-    assert "make docker-prod-config" in commands
-    assert "make docker-npm-config" in commands
-    assert "docker build -f docker/Dockerfile -t pubtator-link:release ." in commands
 
 
 def test_operations_runbook_documents_deploy_health_and_rollback() -> None:

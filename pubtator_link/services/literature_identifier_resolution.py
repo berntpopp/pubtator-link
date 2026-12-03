@@ -6,8 +6,19 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+from cachetools import TTLCache
 
 from pubtator_link.services.provenance import record_fetch, utc_now
+
+
+@dataclass(frozen=True, slots=True)
+class _DoiCacheEntry:
+    """Compact bounded cache entry for one normalized DOI."""
+
+    pmid: str | None
+    source: str | None
+    no_match_counts: dict[str, int]
+    fetched_at: str
 
 
 @dataclass(frozen=True)
@@ -44,15 +55,16 @@ class DoiPmidResolver:
         discovery_service: Any | None,
         openalex_service: Any | None = None,
         pubmed_service: Any | None = None,
+        cache_maxsize: int = 4096,
+        cache_ttl: float = 3600.0,
     ) -> None:
         self.discovery_service = discovery_service
         self.openalex_service = openalex_service
         self.pubmed_service = pubmed_service
-        self._pmid_cache: dict[str, str] = {}
-        self._source_cache: dict[str, str] = {}
-        self._unresolved_cache: set[str] = set()
-        self._unresolved_no_match_cache: dict[str, dict[str, int]] = {}
-        self._fetched_at: dict[str, str] = {}  # when each DOI was last looked up upstream
+        self._cache: TTLCache[str, _DoiCacheEntry] = TTLCache(
+            maxsize=cache_maxsize,
+            ttl=cache_ttl,
+        )
 
     async def resolve(self, dois: list[str], *, max_ids: int) -> DoiResolutionResult:
         normalized = _dedupe_dois(dois)
@@ -71,21 +83,18 @@ class DoiPmidResolver:
         timeout_count = 0
 
         for doi in selected:
-            if doi in self._pmid_cache or doi in self._unresolved_cache:
-                record_fetch(self._fetched_at[doi])  # a cached answer keeps its fetch time
-            cached_pmid = self._pmid_cache.get(doi)
-            if cached_pmid is not None:
-                resolved[doi] = cached_pmid
-                source = self._source_cache.get(doi)
-                if source is not None:
-                    resolution_sources[doi] = source
-                    _increment(provider_result_counts, source)
-                cached_count += 1
-                continue
-            if doi in self._unresolved_cache:
-                unresolved.add(doi)
-                for provider, count in self._unresolved_no_match_cache.get(doi, {}).items():
-                    _increment(provider_no_match_counts, provider, count)
+            entry = self._cache.get(doi)
+            if entry is not None:
+                record_fetch(entry.fetched_at)  # a cached answer keeps its fetch time
+                if entry.pmid is not None:
+                    resolved[doi] = entry.pmid
+                    if entry.source is not None:
+                        resolution_sources[doi] = entry.source
+                        _increment(provider_result_counts, entry.source)
+                else:
+                    unresolved.add(doi)
+                    for provider, count in entry.no_match_counts.items():
+                        _increment(provider_no_match_counts, provider, count)
                 cached_count += 1
                 continue
             missing.append(doi)
@@ -122,7 +131,7 @@ class DoiPmidResolver:
             )
 
         remaining = list(missing)
-        self._fetched_at.update(dict.fromkeys(missing, utc_now()))
+        fetched_at = utc_now()
         failed_or_timeout: set[str] = set()
         if self.discovery_service is not None and remaining:
             try:
@@ -144,8 +153,8 @@ class DoiPmidResolver:
                     remaining,
                     resolved,
                     resolution_sources,
-                    self._pmid_cache,
-                    self._source_cache,
+                    self._cache,
+                    fetched_at,
                 )
                 _increment(provider_result_counts, "ncbi_idconv", len(provider_resolved))
                 no_match_count = len(remaining) - len(provider_resolved)
@@ -178,8 +187,8 @@ class DoiPmidResolver:
                         "openalex",
                         resolved,
                         resolution_sources,
-                        self._pmid_cache,
-                        self._source_cache,
+                        self._cache,
+                        fetched_at,
                     )
                     _increment(provider_result_counts, "openalex")
                 else:
@@ -212,8 +221,8 @@ class DoiPmidResolver:
                         "pubmed_esearch",
                         resolved,
                         resolution_sources,
-                        self._pmid_cache,
-                        self._source_cache,
+                        self._cache,
+                        fetched_at,
                     )
                     _increment(provider_result_counts, "pubmed_esearch")
                 else:
@@ -223,9 +232,11 @@ class DoiPmidResolver:
 
         for doi in remaining:
             if doi not in failed_or_timeout:
-                self._unresolved_cache.add(doi)
-                self._unresolved_no_match_cache[doi] = _provider_counts_for_doi(
-                    provider_no_match_counts
+                self._cache[doi] = _DoiCacheEntry(
+                    pmid=None,
+                    source=None,
+                    no_match_counts=_provider_counts_for_doi(provider_no_match_counts),
+                    fetched_at=fetched_at,
                 )
             unresolved.add(doi)
 
@@ -249,8 +260,8 @@ def _apply_id_converter_records(
     missing: list[str],
     resolved: dict[str, str],
     resolution_sources: dict[str, str],
-    pmid_cache: dict[str, str],
-    source_cache: dict[str, str],
+    cache: TTLCache[str, _DoiCacheEntry],
+    fetched_at: str,
 ) -> set[str]:
     records = getattr(response, "records", response)
     missing_set = set(missing)
@@ -271,8 +282,8 @@ def _apply_id_converter_records(
             "ncbi_idconv",
             resolved,
             resolution_sources,
-            pmid_cache,
-            source_cache,
+            cache,
+            fetched_at,
         )
         provider_resolved.add(doi)
     return provider_resolved
@@ -284,11 +295,15 @@ def _resolve_doi(
     source: str,
     resolved: dict[str, str],
     resolution_sources: dict[str, str],
-    pmid_cache: dict[str, str],
-    source_cache: dict[str, str],
+    cache: TTLCache[str, _DoiCacheEntry],
+    fetched_at: str,
 ) -> None:
-    pmid_cache[doi] = pmid
-    source_cache[doi] = source
+    cache[doi] = _DoiCacheEntry(
+        pmid=pmid,
+        source=source,
+        no_match_counts={},
+        fetched_at=fetched_at,
+    )
     resolved[doi] = pmid
     resolution_sources[doi] = source
 

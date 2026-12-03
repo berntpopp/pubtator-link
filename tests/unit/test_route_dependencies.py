@@ -198,10 +198,13 @@ async def test_create_app_resources_builds_core_services_without_database(
 
     crossref_client = resources.crossref_client
     europe_pmc_literature_client = resources.europe_pmc_literature_client
+    clinvar_service = resources.clinvar_service
+    assert clinvar_service is not None
     await dependencies.close_app_resources(resources)
 
     assert crossref_client._client.is_closed
     assert europe_pmc_literature_client._client.is_closed
+    assert clinvar_service.http_client.is_closed
 
 
 @pytest.mark.asyncio
@@ -350,6 +353,7 @@ async def test_create_app_resources_closes_partial_resources_when_review_setup_f
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = CloseableClient()
+    clinvar = CloseableClient()
     pool = CloseablePool()
     logger = object()
 
@@ -360,6 +364,10 @@ async def test_create_app_resources_closes_partial_resources_when_review_setup_f
         raise RuntimeError("repository setup failed")
 
     monkeypatch.setattr(dependencies, "PubTator3Client", lambda logger=None: client)
+    monkeypatch.setattr(
+        "pubtator_link.api.routes.dependencies.resources.ClinVarService",
+        lambda: clinvar,
+    )
     monkeypatch.setattr(
         dependencies, "PublicationService", lambda client, logger=None: ("pub", client, logger)
     )
@@ -383,6 +391,7 @@ async def test_create_app_resources_closes_partial_resources_when_review_setup_f
         await dependencies.create_app_resources(logger=logger)
 
     assert pool.closed is True
+    assert clinvar.closed is True
     assert client.closed is True
 
 
@@ -613,6 +622,7 @@ async def test_cleanup_dependencies_clears_fallback_globals(
         "_citation_graph_service",
         "_crossref_client",
         "_europe_pmc_literature_client",
+        "_clinvar_service",
     ):
         monkeypatch.setattr(dependencies, attr, None)
     monkeypatch.setattr(dependencies, "_api_client", client)
@@ -642,6 +652,7 @@ async def test_cleanup_dependencies_closes_lazy_citation_graph_clients(
         "_citation_graph_service",
         "_crossref_client",
         "_europe_pmc_literature_client",
+        "_clinvar_service",
     ):
         monkeypatch.setattr(dependencies, attr, None)
     monkeypatch.setattr(dependencies, "_discovery_service", object())

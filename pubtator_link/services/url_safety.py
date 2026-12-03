@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from collections.abc import Iterable
@@ -49,7 +50,7 @@ class SafeUrlFetcher:
             trust_env=False,
         ) as client:
             for _attempt in range(self._MAX_REDIRECTS + 1):
-                self._validate_url(next_url)
+                await self._validate_url(next_url)
 
                 async with client.stream("GET", next_url) as response:
                     if response.status_code in self._REDIRECT_STATUSES:
@@ -72,7 +73,7 @@ class SafeUrlFetcher:
 
             raise UrlSafetyError("Too many redirects")
 
-    def _validate_url(self, url: str) -> None:
+    async def _validate_url(self, url: str) -> None:
         parsed = urlparse(url)
         if parsed.scheme not in {"http", "https"}:
             raise UrlSafetyError("Unsupported URL scheme")
@@ -82,11 +83,15 @@ class SafeUrlFetcher:
             raise UrlSafetyError("URL must include a hostname")
 
         enforce_host_allowlist(self._config.curated_url_host_allowlist, parsed.hostname)
-        self._validate_resolved_addresses(parsed.hostname, parsed.port)
+        await self._validate_resolved_addresses(parsed.hostname, parsed.port)
 
-    def _validate_resolved_addresses(self, hostname: str, port: int | None) -> None:
+    async def _validate_resolved_addresses(self, hostname: str, port: int | None) -> None:
         try:
-            address_info = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+            address_info = await asyncio.get_running_loop().getaddrinfo(
+                hostname,
+                port,
+                type=socket.SOCK_STREAM,
+            )
         except socket.gaierror as exc:
             raise UrlSafetyError("Could not resolve URL hostname") from exc
 

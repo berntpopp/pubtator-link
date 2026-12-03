@@ -84,6 +84,25 @@ def test_parse_clinvar_summary_ignores_non_hgvs_text_and_non_string_aliases() ->
     assert record.hgvs == []
 
 
+@pytest.mark.asyncio
+async def test_clinvar_service_close_closes_only_owned_client() -> None:
+    import httpx
+
+    owned = ClinVarService()
+    assert isinstance(owned.http_client, httpx.AsyncClient)
+    assert not owned.http_client.is_closed
+    await owned.close()
+    assert owned.http_client.is_closed
+
+    external = httpx.AsyncClient()
+    try:
+        borrowed = ClinVarService(external)
+        await borrowed.close()
+        assert not external.is_closed
+    finally:
+        await external.aclose()
+
+
 def _summary_doc() -> dict[str, object]:
     return {
         "uid": "12345",

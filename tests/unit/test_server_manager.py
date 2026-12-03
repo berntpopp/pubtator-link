@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -366,7 +367,7 @@ async def test_inbound_rate_limit_prunes_stale_client_entries() -> None:
 
     middleware = InboundRateLimitMiddleware(app, requests_per_minute=1)
     # Relative to the monotonic clock: 0.0 is not "stale" on a runner booted <60s ago.
-    middleware.requests["stale"].append(time.monotonic() - 3600)
+    middleware.requests["stale"] = deque([time.monotonic() - 3600])
 
     sent: list[dict[str, Any]] = []
 
@@ -451,3 +452,76 @@ def test_inbound_rate_limit_xff_last_header_wins_multi_line() -> None:
     }
     # Must return 9.9.9.9 (rightmost token of last header), NOT the spoofed 1.2.3.4
     assert middleware._client_ip(scope) == "9.9.9.9"
+
+
+@pytest.mark.asyncio
+async def test_inbound_rate_limit_throttles_prune_to_30s_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pubtator_link.server_manager import InboundRateLimitMiddleware
+
+    async def _app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    now = 1000.0
+    monkeypatch.setattr("pubtator_link.server_manager.time.monotonic", lambda: now)
+
+    middleware = InboundRateLimitMiddleware(_app, requests_per_minute=10)
+    prune_calls = 0
+    original_prune = middleware._prune_stale_clients
+
+    def _counting_prune(ts: float) -> None:
+        nonlocal prune_calls
+        prune_calls += 1
+        original_prune(ts)
+
+    monkeypatch.setattr(middleware, "_prune_stale_clients", _counting_prune)
+
+    async def _receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(_message: dict[str, Any]) -> None:
+        return None
+
+    scope = {"type": "http", "method": "GET", "client": ("1.2.3.4", 1234)}
+    await middleware(scope, _receive, _send)
+    assert prune_calls == 1
+
+    # Within 30s window: should NOT run O(N) prune again.
+    now = 1015.0
+    await middleware(scope, _receive, _send)
+    assert prune_calls == 1
+
+    # After 30s elapsed: prune runs again.
+    now = 1030.0
+    await middleware(scope, _receive, _send)
+    assert prune_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_inbound_rate_limit_caps_distinct_clients_via_lru() -> None:
+    from pubtator_link.server_manager import InboundRateLimitMiddleware
+
+    async def _app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    middleware = InboundRateLimitMiddleware(_app, requests_per_minute=10, max_clients=3)
+
+    async def _receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def _send(_message: dict[str, Any]) -> None:
+        return None
+
+    for ip in ("10.0.0.1", "10.0.0.2", "10.0.0.3"):
+        await middleware({"type": "http", "method": "GET", "client": (ip, 1)}, _receive, _send)
+
+    # Touch 10.0.0.1 so 10.0.0.2 becomes the oldest client.
+    await middleware({"type": "http", "method": "GET", "client": ("10.0.0.1", 1)}, _receive, _send)
+    await middleware({"type": "http", "method": "GET", "client": ("10.0.0.4", 1)}, _receive, _send)
+
+    assert len(middleware.requests) == 3
+    assert "10.0.0.2" not in middleware.requests
+    assert set(middleware.requests.keys()) == {"10.0.0.1", "10.0.0.3", "10.0.0.4"}

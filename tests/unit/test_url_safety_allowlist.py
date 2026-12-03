@@ -57,17 +57,48 @@ def test_enforce_host_allowlist_empty_rejects_everything() -> None:
         enforce_host_allowlist((), "ncbi.nlm.nih.gov")
 
 
-def test_validate_url_rejects_disallowed_host_before_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_validate_url_rejects_disallowed_host_before_dns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The allowlist must run before DNS - verified by getaddrinfo call counter."""
+    import asyncio
+
     call_log: list[str] = []
 
-    def _track(*args, **kwargs):
+    async def _track(*args, **kwargs):
         call_log.append(args[0] if args else "")
         raise AssertionError("DNS must not be consulted for a rejected host")
 
-    monkeypatch.setattr(socket, "getaddrinfo", _track)
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", _track)
     fetcher = SafeUrlFetcher(_config_with_allowlist("ncbi.nlm.nih.gov"))
     with pytest.raises(UrlSafetyError) as info:
-        fetcher._validate_url("https://evil.example.com/x")
+        await fetcher._validate_url("https://evil.example.com/x")
     assert "not in allowlist" in str(info.value).lower()
     assert call_log == [], f"DNS was consulted before allowlist: {call_log}"
+
+
+@pytest.mark.asyncio
+async def test_validate_resolved_addresses_uses_async_loop_getaddrinfo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DNS resolution must await loop.getaddrinfo rather than calling blocking socket.getaddrinfo."""
+    import asyncio
+
+    awaited_calls: list[tuple[str, int | None]] = []
+
+    def _fail_sync(*args, **kwargs):
+        raise AssertionError("Blocking socket.getaddrinfo must not be called directly")
+
+    async def _fake_async_getaddrinfo(host, port, *, type=0):
+        awaited_calls.append((host, port))
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 443))
+        ]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fail_sync)
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", _fake_async_getaddrinfo)
+
+    fetcher = SafeUrlFetcher(_config_with_allowlist("ncbi.nlm.nih.gov"))
+    await fetcher._validate_url("https://www.ncbi.nlm.nih.gov/pubmed/12345")
+    assert awaited_calls == [("www.ncbi.nlm.nih.gov", None)]

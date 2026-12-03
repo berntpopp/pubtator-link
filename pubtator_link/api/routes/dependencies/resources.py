@@ -155,6 +155,7 @@ async def create_app_resources(logger: FilteringBoundLogger) -> AppResources:
     europe_pmc_literature_client: EuropePmcLiteratureClient | None = None
     openalex_client: OpenAlexClient | None = None
     unpaywall_client: UnpaywallClient | None = None
+    clinvar_service: ClinVarService | None = None
     review_pool: asyncpg.Pool | None = None
     review_queue: ReviewPreparationQueue | None = None
     review_audit_service: ReviewAuditService | None = None
@@ -322,6 +323,8 @@ async def create_app_resources(logger: FilteringBoundLogger) -> AppResources:
             await unpaywall_client.close()
         if crossref_client is not None:
             await crossref_client.close()
+        if clinvar_service is not None:
+            await clinvar_service.close()
         if api_client is not None:
             await api_client.close()
         raise
@@ -345,4 +348,6 @@ async def close_app_resources(resources: AppResources) -> None:
         await resources.unpaywall_client.close()
     if resources.crossref_client is not None:
         await resources.crossref_client.close()
+    if resources.clinvar_service is not None:
+        await resources.clinvar_service.close()
     await resources.api_client.close()
