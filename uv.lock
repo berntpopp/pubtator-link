@@ -1340,7 +1340,7 @@ wheels = [
 
 [[package]]
 name = "pubtator-link"
-version = "8.0.3"
+version = "8.0.4"
 source = { editable = "." }
 dependencies = [
     { name = "asgi-correlation-id" },

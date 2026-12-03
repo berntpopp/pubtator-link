@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [8.0.4] - 2026-12-03
+
+### Fixed
+
+- Route logging `StreamHandler` output to `sys.stderr` instead of `sys.stdout` to prevent corrupting stdio JSON-RPC MCP streams.
+
 ## [8.0.3] - 2026-12-03
 
 ### Security & Reliability
