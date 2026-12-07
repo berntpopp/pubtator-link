@@ -335,10 +335,7 @@ def test_github_actions_are_sha_pinned_with_uv_version() -> None:
         if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")
     ]
     assert setup_uv_steps
-    assert all(
-        step.get("uses") == "astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2"
-        for step in setup_uv_steps
-    )
+    assert len({step["uses"] for step in setup_uv_steps}) == 1
     assert all(step.get("with", {}).get("version") == "0.8.7" for step in setup_uv_steps)
 
 
@@ -460,3 +457,28 @@ def test_repo_local_claude_workflows_exist_for_agentic_development() -> None:
         content = path.read_text()
         assert "make ci-local" in content
         assert "AGENTS.md" in content
+
+
+def test_workflows_pin_actions_to_one_sha_with_version_comment() -> None:
+    """Every remote action is SHA-pinned with a version comment, one SHA per action repo.
+
+    Pins live only in the workflows, so a Dependabot bump needs no test edit.
+    """
+    uses_line = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<ref>[^\s@#]+)(?P<pin>.*)$")
+    pinned = re.compile(r"^@(?P<sha>[0-9a-f]{40})\s+#\s*\S")
+    shas: dict[str, set[str]] = {}
+    workflows = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+    for path in sorted(workflows.glob("*.y*ml")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            uses = uses_line.match(line)
+            if not uses or uses["ref"].startswith("./"):
+                continue
+            pin = pinned.match(uses["pin"])
+            assert pin, (
+                f"{path.name}:{number} must pin {uses['ref']} to a 40-hex SHA with a version comment"
+            )
+            shas.setdefault("/".join(uses["ref"].split("/")[:2]), set()).add(pin["sha"])
+
+    assert shas
+    drift = {repo: sorted(found) for repo, found in shas.items() if len(found) > 1}
+    assert not drift, f"actions pinned to different SHAs: {drift}"
