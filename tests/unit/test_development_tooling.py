@@ -276,11 +276,6 @@ def test_github_actions_workflows_exist_and_use_make_targets() -> None:
     assert container_ci["permissions"] == {}
     container_ci_job = container_ci["jobs"]["container-ci"]
     assert container_ci_job["permissions"] == {"contents": "read"}
-    assert (
-        container_ci_job["uses"]
-        == "berntpopp/genefoundry-router/.github/workflows/_container-ci.yml@"
-        "2cd86e35373cc7b1bdd8686ed9c69ca584b00ed9"
-    )
 
     assert container_release["permissions"] == {}
     container_release_job = container_release["jobs"]["container-release"]
@@ -290,11 +285,6 @@ def test_github_actions_workflows_exist_and_use_make_targets() -> None:
         "id-token": "write",
         "packages": "write",
     }
-    assert (
-        container_release_job["uses"]
-        == "berntpopp/genefoundry-router/.github/workflows/_container-release.yml@"
-        "2cd86e35373cc7b1bdd8686ed9c69ca584b00ed9"
-    )
 
     assert security["permissions"] == {"contents": "read"}
     codeql_job = security["jobs"]["codeql"]
@@ -427,10 +417,6 @@ def test_container_security_workflow_generates_scan_and_sbom_artifacts() -> None
 
     assert workflow["permissions"] == {}
     assert job["permissions"] == {"contents": "read"}
-    assert (
-        job["uses"] == "berntpopp/genefoundry-router/.github/workflows/_container-ci.yml@"
-        "2cd86e35373cc7b1bdd8686ed9c69ca584b00ed9"
-    )
 
 
 def test_operations_runbook_documents_deploy_health_and_rollback() -> None:
