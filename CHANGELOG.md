@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [8.0.5] - 2026-12-07
+
+### Security
+
+- Upgrade `filelock` to `4.3.3` (runtime security fix).
+
+### Changed
+
+- Update locked runtime dependencies (including `gunicorn` `27.0.1`, `fastapi` `0.165.1`, `fastmcp` `4.2.6`, `httpx` `0.29.0`, `onnxruntime` `1.32.0`), pin `container-release.yml` to `genefoundry-router` `v0.16.2`, tighten workflow permissions to least privilege, and update GitHub Action pins.
+
 ## [8.0.4] - 2026-12-03
 
 ### Fixed
