@@ -46,7 +46,7 @@ dependencies = [
 # CPU-only ONNX runtime (no torch): see docs/configuration.md "Embedding rerank".
 embeddings = [
     "onnxruntime>=1.31.1,<2.0.0",
-    "tokenizers>=0.23.3,<1.0.0",
+    "tokenizers>=0.23.3,<2.0.0",
     "numpy>=2.5.2,<3.0.0",
 ]
 
