@@ -11,22 +11,17 @@ from structlog.typing import FilteringBoundLogger
 from ..config import APIConfig, TextProcessingConfig, api_config, text_processing_config
 from ..logging_config import log_api_request, log_rate_limit_event
 from ..services.upstream_http import make_origin_guard_hook
-from .retry import RetryAttemptMetadata, RetryPolicy, call_with_retries
+from .retry import (
+    RetryAttemptMetadata,
+    RetryPolicy,
+    call_with_retries,
+    retry_metadata_payload,
+)
 from .text_annotation_polling import (
     TRANSIENT_TEXT_ANNOTATION_STATUS_CODES,
     poll_text_annotation_until_ready,
     retrieve_text_annotation_result,
 )
-
-
-def _retry_metadata_payload(metadata: RetryAttemptMetadata) -> dict[str, Any]:
-    return {
-        "attempt_count": metadata.attempt_count,
-        "last_status_code": metadata.last_status_code,
-        "retry_after_ms": metadata.retry_after_ms,
-        "backoff_ms": metadata.backoff_ms,
-        "terminal_reason": metadata.terminal_reason,
-    }
 
 
 def _text_annotation_session_id(response: dict[str, Any]) -> str:
@@ -212,11 +207,6 @@ class PubTator3Client:
         retry: bool = True,
     ) -> tuple[dict[str, Any], RetryAttemptMetadata]:
         """Make rate-limited HTTP request and return retry metadata sidecar."""
-        # Apply rate limiting (blocks until a token is available)
-        wait_time = await self.rate_limiter.acquire()
-        if wait_time > 0 and self.logger:
-            log_rate_limit_event(self.logger, endpoint=url, wait_time=wait_time)
-
         client = self.text_client if use_text_client else self.client
         start_time = time.time()
         retry_metadata = RetryAttemptMetadata(attempt_count=1)
@@ -238,7 +228,7 @@ class PubTator3Client:
                     backoff_ms=retry_metadata.backoff_ms,
                     terminal_reason="payload_too_large",
                 )
-                payload = _retry_metadata_payload(retry_metadata)
+                payload = retry_metadata_payload(retry_metadata)
                 raise PubTatorAPIError(
                     f"Response body exceeds {max_bytes} byte limit",
                     status_code=response.status_code,
@@ -248,6 +238,10 @@ class PubTator3Client:
                 )
 
             async def send() -> httpx.Response:
+                # Every attempt, retries included, waits for a rate-limit token.
+                wait_time = await self.rate_limiter.acquire()
+                if wait_time > 0 and self.logger:
+                    log_rate_limit_event(self.logger, endpoint=url, wait_time=wait_time)
                 stream_kwargs: dict[str, Any] = {"params": params}
                 if method_upper == "POST":
                     stream_kwargs["data"] = data
@@ -296,8 +290,8 @@ class PubTator3Client:
                     )
                     raise PubTatorAPIError(
                         f"Request failed: {exc!s}",
-                        response_data={"retry_metadata": _retry_metadata_payload(retry_metadata)},
-                        retry_metadata=_retry_metadata_payload(retry_metadata),
+                        response_data={"retry_metadata": retry_metadata_payload(retry_metadata)},
+                        retry_metadata=retry_metadata_payload(retry_metadata),
                     ) from exc
             else:
                 try:
@@ -309,8 +303,8 @@ class PubTator3Client:
                     )
                     raise PubTatorAPIError(
                         f"Request failed: {exc!s}",
-                        response_data={"retry_metadata": _retry_metadata_payload(retry_metadata)},
-                        retry_metadata=_retry_metadata_payload(retry_metadata),
+                        response_data={"retry_metadata": retry_metadata_payload(retry_metadata)},
+                        retry_metadata=retry_metadata_payload(retry_metadata),
                     ) from exc
                 retry_metadata = RetryAttemptMetadata(
                     attempt_count=1,
@@ -334,7 +328,14 @@ class PubTator3Client:
             content_type = response.headers.get("content-type", "").lower()
             body = response.content
             if "application/json" in content_type:
-                return json.loads(body.decode("utf-8")), retry_metadata
+                try:
+                    return json.loads(body.decode("utf-8")), retry_metadata
+                except ValueError as exc:  # upstream fault, not caller input
+                    raise PubTatorAPIError(
+                        "PubTator3 API returned a malformed JSON body.",
+                        status_code=response.status_code,
+                        retry_metadata=retry_metadata_payload(retry_metadata),
+                    ) from exc
             elif (
                 "text/plain" in content_type
                 or "text/html" in content_type
@@ -362,7 +363,7 @@ class PubTator3Client:
                 "currently updating the database" in body_lowered
                 or "please try again later" in body_lowered
             )
-            retry_payload = _retry_metadata_payload(retry_metadata)
+            retry_payload = retry_metadata_payload(retry_metadata)
             raise PubTatorAPIError(
                 f"PubTator3 API returned HTTP {status_code}.",
                 status_code=status_code,

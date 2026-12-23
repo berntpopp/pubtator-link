@@ -4,6 +4,7 @@ import asyncio
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
@@ -79,9 +80,29 @@ async def call_with_retries(
             )
 
         last_retry_after_ms = retry_after_ms(response) if policy.respect_retry_after else None
+        if last_retry_after_ms is not None and last_retry_after_ms > policy.max_delay_ms:
+            # Neither sleep for an upstream-chosen hour nor retry sooner than asked:
+            # hand the response back so the caller sees the wait.
+            return response, RetryAttemptMetadata(
+                attempt_count=attempts,
+                last_status_code=last_status_code,
+                retry_after_ms=last_retry_after_ms,
+                terminal_reason="retry_exhausted",
+            )
         last_backoff_ms = (
             last_retry_after_ms
             if last_retry_after_ms is not None
             else full_jitter_delay_ms(policy, attempts)
         )
         await sleep(last_backoff_ms / 1000)
+
+
+def retry_metadata_payload(metadata: RetryAttemptMetadata) -> dict[str, Any]:
+    """Serialize retry metadata for error payloads."""
+    return {
+        "attempt_count": metadata.attempt_count,
+        "last_status_code": metadata.last_status_code,
+        "retry_after_ms": metadata.retry_after_ms,
+        "backoff_ms": metadata.backoff_ms,
+        "terminal_reason": metadata.terminal_reason,
+    }
