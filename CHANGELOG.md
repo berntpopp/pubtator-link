@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [8.0.6] - 2026-12-23
+
+### Fixed
+
+- Citation graph: OpenAlex "cited by" results list the papers that cite the article. The citation filter was lost from the request, so unrelated, highly cited works were returned as citing papers.
+- Review preparation: a database error while recording a failure no longer ends a worker for good; a claim that times out is retried instead of leaving the job `queued` forever; a client that disconnects while queueing no longer strands its job.
+- Source preflight: one PMID or PMCID unknown to PubTator no longer fails the whole batch.
+- Preparation: a failing coverage hint or Europe PMC lookup falls back to the abstract instead of failing the job.
+- Europe PMC fallback (opt-in): it uses its own HTTP client (every request was refused by the PubTator origin guard), honours its rate, concurrency and size limits, and accepts only the record of the requested article.
+- PubTator client: retries take a rate-limit token, a `Retry-After` above 10 s ends the retries instead of blocking the call for that long, and malformed JSON is reported as an upstream error.
+- `index_review_evidence` stops waiting once no job is queued or running, instead of running into its timeout after a failed job.
+- Neighbouring passages follow document order; text order put passage 10 before passage 2.
+- Research sessions report a candidate as `failed` when its job failed, not as `queued`.
+- Variant evidence keeps its ClinVar records when PubTator is unavailable.
+
+### Changed
+
+- Support `tokenizers` 1.x in the optional embeddings runtime; refresh `uv.lock` and the CodeQL action pins.
+
 ## [8.0.5] - 2026-12-07
 
 ### Security
