@@ -153,6 +153,7 @@ async def create_app_resources(logger: FilteringBoundLogger) -> AppResources:
     ncbi_publication_metadata_client: NcbiPublicationMetadataClient | None = None
     crossref_client: CrossrefClient | None = None
     europe_pmc_literature_client: EuropePmcLiteratureClient | None = None
+    europe_pmc_client: EuropePmcClient | None = None
     openalex_client: OpenAlexClient | None = None
     unpaywall_client: UnpaywallClient | None = None
     clinvar_service: ClinVarService | None = None
@@ -210,7 +211,7 @@ async def create_app_resources(logger: FilteringBoundLogger) -> AppResources:
             pubtator_client=api_client,
             metadata_service=publication_metadata_service,
         )
-        europe_pmc_client = _build_europe_pmc_client(api_client)
+        europe_pmc_client = _build_europe_pmc_client()
         source_preflight_service = _build_source_preflight_service(
             api_client=api_client,
             discovery_service=discovery_service,
@@ -317,6 +318,8 @@ async def create_app_resources(logger: FilteringBoundLogger) -> AppResources:
             await ncbi_publication_metadata_client.close()
         if europe_pmc_literature_client is not None:
             await europe_pmc_literature_client.close()
+        if europe_pmc_client is not None:
+            await europe_pmc_client.close()
         if openalex_client is not None:
             await openalex_client.close()
         if unpaywall_client is not None:
@@ -342,6 +345,8 @@ async def close_app_resources(resources: AppResources) -> None:
         await resources.ncbi_publication_metadata_client.close()
     if resources.europe_pmc_literature_client is not None:
         await resources.europe_pmc_literature_client.close()
+    if resources.europe_pmc_client is not None:
+        await resources.europe_pmc_client.close()
     if resources.openalex_client is not None:
         await resources.openalex_client.close()
     if resources.unpaywall_client is not None:

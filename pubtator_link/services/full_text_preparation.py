@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import time
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from defusedxml import ElementTree
@@ -14,7 +13,6 @@ from structlog.typing import FilteringBoundLogger
 from pubtator_link.api.client import PubTatorAPIError
 from pubtator_link.config import ReviewReragConfig
 from pubtator_link.models.review_rerag import (
-    CoverageReason,
     JobStatus,
     ReviewPassageRow,
     SourceCoverageHint,
@@ -22,6 +20,10 @@ from pubtator_link.models.review_rerag import (
     passage_id_for_pmid,
 )
 from pubtator_link.repositories.review_rerag import ReviewPassageEmbeddingRecord
+from pubtator_link.services.europe_pmc import (
+    EuropePmcPassageResult,
+    europe_pmc_coverage_reason,
+)
 from pubtator_link.services.review_context.embeddings import (
     EmbeddingProvider,
     EmbeddingProviderUnavailableError,
@@ -50,30 +52,6 @@ def looks_like_pdf(content: bytes) -> bool:
 
 def _passage_char_count(passages: list[ReviewPassageRow]) -> int:
     return sum(len(passage.text) for passage in passages)
-
-
-def _europe_pmc_coverage_reason(reason: str | None) -> CoverageReason:
-    if reason in {
-        "pmc_not_open_access",
-        "license_reuse_unavailable",
-        "upstream_timeout",
-        "upstream_404",
-        "parser_unsupported",
-    }:
-        return cast(CoverageReason, reason)
-    if reason == "not_found":
-        return "pmc_not_open_access"
-    return "parser_unsupported"
-
-
-@dataclass(frozen=True)
-class EuropePmcPassageResult:
-    passages: list[ReviewPassageRow]
-    pmcid: str | None
-    doi: str | None
-    reason: str | None
-    coverage_reason: CoverageReason
-    license_or_access_hint: str | None = None
 
 
 class FullTextPreparationService:
@@ -172,10 +150,23 @@ class FullTextPreparationService:
         )
 
         if self.config.enable_europe_pmc_fallback and self.europe_pmc_client is not None:
-            europe_pmc_result = await self._europe_pmc_passages_with_metadata(
-                review_id=review_id,
-                pmid=pmid,
-            )
+            try:
+                europe_pmc_result = await self._europe_pmc_passages_with_metadata(
+                    review_id=review_id,
+                    pmid=pmid,
+                )
+            except Exception as exc:  # optional source: still fall back to the abstract
+                self.logger.warning(
+                    "Europe PMC fallback failed",
+                    extra={"pmid": pmid, "error_type": type(exc).__name__},
+                )
+                europe_pmc_result = EuropePmcPassageResult(
+                    passages=[],
+                    pmcid=None,
+                    doi=None,
+                    reason="Europe PMC lookup failed.",
+                    coverage_reason="unknown",
+                )
             passages = europe_pmc_result.passages
             if passages:
                 await self.repository.upsert_passages(passages)
@@ -342,7 +333,14 @@ class FullTextPreparationService:
     async def _coverage_hint_for_pmid(self, pmid: str) -> SourceCoverageHint | None:
         if self.source_preflight_service is None:
             return None
-        hints = await self.source_preflight_service.preflight_pmids([pmid])
+        try:
+            hints = await self.source_preflight_service.preflight_pmids([pmid])
+        except Exception as exc:  # the hint only annotates attempts; never fail the job for it
+            self.logger.warning(
+                "Source preflight hint unavailable",
+                extra={"pmid": pmid, "error_type": type(exc).__name__},
+            )
+            return None
         return hints[0] if hints else None
 
     async def _europe_pmc_passages(self, *, review_id: str, pmid: str) -> list[ReviewPassageRow]:
@@ -368,7 +366,7 @@ class FullTextPreparationService:
                 pmcid=result.pmcid,
                 doi=result.doi,
                 reason=result.reason,
-                coverage_reason=_europe_pmc_coverage_reason(result.reason),
+                coverage_reason=europe_pmc_coverage_reason(result.reason),
                 license_or_access_hint=result.license_or_access_hint,
             )
         xml_text = await europe_pmc_client.fetch_full_text_xml(result.full_text_url)

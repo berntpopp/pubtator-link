@@ -30,6 +30,7 @@ from pubtator_link.models.review_rerag import (
     UpsertEvidenceCertaintyRequest,
 )
 from pubtator_link.repositories.review_rerag_mappers import (
+    _document_position,
     _evidence_certainty_from_row,
     _failed_source_summary_from_row,
     _filter_or_none,
@@ -1176,7 +1177,6 @@ class PostgresReviewReragRepository(ReviewResearchSessionRepositoryMixin):
                             and rss.source_id = review_passages.source_id
                       )
                   )
-                order by passage_id
                 """,
                 review_id,
                 anchor.source_id,
@@ -1185,6 +1185,7 @@ class PostgresReviewReragRepository(ReviewResearchSessionRepositoryMixin):
                 session_id,
             )
         candidates = [_passage_from_row(row) for row in rows]
+        candidates.sort(key=lambda row: _document_position(row.passage_id))
         anchor_index = next(
             (index for index, row in enumerate(candidates) if row.passage_id == passage_id),
             None,

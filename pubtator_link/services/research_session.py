@@ -342,6 +342,9 @@ class ResearchSessionService:
             job_status = str(getattr(source, "job_status", "") or "")
             passage_count = int(getattr(source, "passage_count", 0) or 0)
             coverage = str(getattr(source, "coverage", "") or "")
+            if job_status == "failed" and passage_count <= 0:
+                candidate.status = "failed"
+                continue
             if job_status != "complete" and passage_count <= 0:
                 continue
             if coverage == "full_text":

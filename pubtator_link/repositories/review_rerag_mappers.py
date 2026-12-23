@@ -72,6 +72,15 @@ def _passage_from_row(row: Mapping[str, Any]) -> ReviewPassageRow:
     )
 
 
+def _document_position(passage_id: str) -> tuple[int, str]:
+    """Order by the document index that ends ``PMID:<id>:<section>:<index>``.
+
+    Text order would put index 10 before 2 and group sections alphabetically.
+    """
+    index = passage_id.rpartition(":")[2]
+    return (int(index) if index.isdecimal() else 0, passage_id)
+
+
 def _source_summary_from_row(row: Mapping[str, Any]) -> ReviewSourceSummary:
     attempt_statuses = list(row["attempt_statuses"] or [])
     sections = list(row["sections"] or [])

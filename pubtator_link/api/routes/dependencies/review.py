@@ -7,10 +7,11 @@ import logging
 from typing import Annotated, Any
 
 import asyncpg
+import httpx
 from fastapi import Depends
 from structlog.typing import FilteringBoundLogger
 
-from pubtator_link.api.client import PubTator3Client
+from pubtator_link.api.client import PubTator3Client, RateLimiter
 from pubtator_link.api.routes.dependencies.core_api import (
     get_api_client,
     get_logger,
@@ -47,12 +48,15 @@ from pubtator_link.services.review_evidence_certainty import ReviewEvidenceCerta
 from pubtator_link.services.review_index_lifecycle import ReviewIndexLifecycleService
 from pubtator_link.services.review_preparation_queue import ReviewPreparationQueue
 from pubtator_link.services.source_preflight import SourcePreflightService
+from pubtator_link.services.upstream_http import default_async_client, make_origin_guard_hook
+from pubtator_link.services.url_safety import UrlSafetyError
 
 logger = logging.getLogger("pubtator_link.api.routes.dependencies")
 
 _review_pool: asyncpg.Pool | None = None
 _review_repository: PostgresReviewReragRepository | None = None
 _review_queue: ReviewPreparationQueue | None = None
+_europe_pmc_client: EuropePmcClient | None = None
 _review_context_service: ReviewContextService | None = None
 _llm_review_context_service: LlmReviewContextService | None = None
 _review_audit_service: ReviewAuditService | None = None
@@ -103,7 +107,7 @@ async def get_review_queue() -> ReviewPreparationQueue:
             repository=repository,
             client=client,
             logger_instance=logger_instance,
-            europe_pmc_client=_build_europe_pmc_client(client),
+            europe_pmc_client=_get_europe_pmc_client(),
         )
         _review_queue = ReviewPreparationQueue(
             config=review_rerag_config,
@@ -197,7 +201,7 @@ async def get_source_preflight_service() -> SourcePreflightService:
         _source_preflight_service = _build_source_preflight_service(
             api_client=client,
             discovery_service=await get_discovery_service(),
-            europe_pmc_client=_build_europe_pmc_client(client),
+            europe_pmc_client=_get_europe_pmc_client(),
         )
     return _source_preflight_service
 
@@ -235,16 +239,34 @@ def _build_source_preflight_service(
     )
 
 
-def _build_europe_pmc_client(client: PubTator3Client) -> EuropePmcClient | None:
+def _get_europe_pmc_client() -> EuropePmcClient | None:
+    global _europe_pmc_client
+    if _europe_pmc_client is None:
+        _europe_pmc_client = _build_europe_pmc_client()
+    return _europe_pmc_client
+
+
+def _build_europe_pmc_client() -> EuropePmcClient | None:
     if not getattr(review_rerag_config, "enable_europe_pmc_fallback", False):
         return None
+    base_url = review_rerag_config.europe_pmc_base_url
+    # A client of its own: the PubTator client refuses every origin but PubTator's.
+    http_client = default_async_client(
+        timeout=httpx.Timeout(review_rerag_config.europe_pmc_timeout_seconds, connect=5.0)
+    )
+    http_client.event_hooks = {
+        "request": [
+            make_origin_guard_hook(
+                base_url, lambda _req: UrlSafetyError("Refused request to disallowed origin")
+            )
+        ]
+    }
     return EuropePmcClient(
-        http_client=client.client,
-        base_url=getattr(
-            review_rerag_config,
-            "europe_pmc_base_url",
-            "https://www.ebi.ac.uk/europepmc/webservices/rest",
-        ),
+        http_client=http_client,
+        base_url=base_url,
+        max_bytes=review_rerag_config.text_max_bytes,
+        rate_limiter=RateLimiter(review_rerag_config.europe_pmc_rate_limit_per_second),
+        max_concurrency=review_rerag_config.europe_pmc_max_concurrency,
     )
 
 
@@ -479,7 +501,7 @@ async def _cleanup_review_dependencies() -> None:
     global _review_queue, _review_repository
     global _review_evidence_certainty_service
     global _review_index_lifecycle_service
-    global _research_session_service
+    global _research_session_service, _source_preflight_service, _europe_pmc_client
 
     if _review_queue:
         await _review_queue.stop()
@@ -489,6 +511,11 @@ async def _cleanup_review_dependencies() -> None:
         await _review_pool.close()
         _review_pool = None
 
+    if _europe_pmc_client:
+        await _europe_pmc_client.close()
+        _europe_pmc_client = None
+
+    _source_preflight_service = None
     _review_repository = None
     _review_context_service = None
     _llm_review_context_service = None
