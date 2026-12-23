@@ -201,7 +201,11 @@ class OpenAlexClient:
         if self.mailto:
             params["mailto"] = self.mailto
         if cited_by_api_url:
-            url = cited_by_api_url
+            # httpx replaces the URL's own query with ``params``, which would drop the
+            # ``filter=cites:...`` and list arbitrary works as citing papers.
+            cited_by_url = httpx.URL(cited_by_api_url)
+            params = {**dict(cited_by_url.params), **params}
+            url = str(cited_by_url.copy_with(query=None))
         else:
             source_work_id = _openalex_work_filter_id(_optional_str(payload.get("id")))
             if not source_work_id:

@@ -82,7 +82,7 @@ class OnnxEmbeddingProvider:
         try:
             import numpy as np
             import onnxruntime as ort
-            from tokenizers import Tokenizer
+            from tokenizers import Padding, Tokenizer, Truncation
         except ImportError as exc:
             raise EmbeddingProviderUnavailableError(
                 "Install the 'embeddings' extra (onnxruntime, tokenizers, numpy)."
@@ -95,9 +95,9 @@ class OnnxEmbeddingProvider:
             )
         self._np = np
         tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        tokenizer.enable_truncation(max_length=max_length)
-        tokenizer.enable_padding()
-        self._tokenizer = tokenizer
+        tokenizer.truncation = Truncation(max_length=max_length)
+        tokenizer.padding = Padding()
+        self._tokenizer = tokenizer.compile()
         options = ort.SessionOptions()
         # ORT defaults to every host core, ignoring the container CPU quota.
         options.intra_op_num_threads = threads

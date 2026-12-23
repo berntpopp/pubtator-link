@@ -112,9 +112,14 @@ class VariantEvidenceService:
 
         literature: list[VariantLiteratureEvidence] = []
         if "pubtator" in request.sources and request.max_literature_pmids > 0:
-            literature = await self._lookup_literature(
-                request, variant_terms, authoritative_records
-            )
+            try:
+                literature = await self._lookup_literature(
+                    request, variant_terms, authoritative_records
+                )
+            except Exception:
+                if not clinvar_records:
+                    raise
+                warnings.append("PubTator unavailable; returning ClinVar records only.")
 
         return VariantEvidenceResponse(
             query=request.model_dump(exclude_none=True),

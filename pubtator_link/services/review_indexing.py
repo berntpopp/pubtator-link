@@ -117,6 +117,8 @@ class ReviewIndexingService:
         if wait_for_status is not None and effective_timeout_ms > 0:
             started = time.monotonic()
             while not _status_satisfies(status, wait_for_status):
+                if status.queued == 0 and status.running == 0:
+                    break  # nothing left that could still satisfy the wait
                 waited_ms = int((time.monotonic() - started) * 1000)
                 if waited_ms >= effective_timeout_ms:
                     timed_out = True

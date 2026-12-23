@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pubtator-link"
-version = "8.0.5"
+version = "8.0.6"
 description = "A unified server for the PubTator3 biomedical literature API with MCP integration"
 readme = "README.md"
 authors = [
@@ -46,7 +46,7 @@ dependencies = [
 # CPU-only ONNX runtime (no torch): see docs/configuration.md "Embedding rerank".
 embeddings = [
     "onnxruntime>=1.31.1,<2.0.0",
-    "tokenizers>=0.23.3,<1.0.0",
+    "tokenizers>=1.0.0,<2.0.0",
     "numpy>=2.5.2,<3.0.0",
 ]
 

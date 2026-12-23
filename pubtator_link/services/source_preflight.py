@@ -49,7 +49,12 @@ class SourcePreflightService:
         europe_pmc_client: Any | None = None,
     ) -> SourcePreflightService:
         async def abstract_available(pmid: str) -> bool:
-            response = await client.export_publications([pmid], format="biocjson", full=False)
+            try:
+                response = await client.export_publications([pmid], format="biocjson", full=False)
+            except PubTatorAPIError as exc:
+                if _is_not_retrievable(exc):  # one unknown PMID must not fail the batch
+                    return False
+                raise
             return bool(response.get("PubTator3") or response.get("documents"))
 
         async def pmc_available(pmcid: str) -> bool:
@@ -168,7 +173,7 @@ class SourcePreflightService:
                     ],
                 )
             except PubTatorAPIError as exc:
-                if not _is_not_retrievable_pmc_probe(exc):
+                if not _is_not_retrievable(exc):
                     raise
                 resolver_failures.append(
                     ResolverAttemptSummary(
@@ -182,10 +187,23 @@ class SourcePreflightService:
                 )
 
         if self.europe_pmc_client is not None:
-            europe_pmc_result = await self.europe_pmc_client.lookup_open_access_record(
-                pmcid or pmid
-            )
-            if europe_pmc_result.available:
+            try:
+                europe_pmc_result = await self.europe_pmc_client.lookup_open_access_record(
+                    pmcid or pmid
+                )
+            except Exception:  # optional source: fall through to the abstract
+                europe_pmc_result = None
+                resolver_failures.append(
+                    ResolverAttemptSummary(
+                        source_kind="europe_pmc_jats",
+                        status="failed",
+                        pmid=pmid,
+                        pmcid=pmcid,
+                        doi=doi,
+                        terminal_reason="unknown",
+                    )
+                )
+            if europe_pmc_result is not None and europe_pmc_result.available:
                 return SourceCoverageHint(
                     pmid=pmid,
                     expected_coverage="full_text",
@@ -286,8 +304,7 @@ class SourcePreflightService:
         return False
 
 
-def _is_not_retrievable_pmc_probe(exc: PubTatorAPIError) -> bool:
-    message = str(exc).lower()
-    return exc.status_code == 400 and (
-        "could not retrieve publications" in message or "not found" in message
-    )
+def _is_not_retrievable(exc: PubTatorAPIError) -> bool:
+    # PubTator answers 400 "Could not retrieve publications" for an id it does not hold.
+    # The client never puts that body in the message, so only the status can be used.
+    return exc.status_code in {400, 404}

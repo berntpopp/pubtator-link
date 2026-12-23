@@ -11,6 +11,8 @@ from pubtator_link.models.review_rerag import PreparationEnqueueResult
 from pubtator_link.repositories.review_rerag import ReviewReragRepository
 from pubtator_link.services.full_text_preparation import FullTextPreparationService
 
+_MARK_FAILED_ATTEMPTS = 5
+
 
 class ReviewPreparationQueue:
     """Coordinate in-memory background preparation for review sources."""
@@ -30,6 +32,7 @@ class ReviewPreparationQueue:
         self._queued: set[tuple[str, str]] = set()
         self._queued_lock = asyncio.Lock()
         self._workers: list[asyncio.Task[None]] = []
+        self._enqueue_tasks: set[asyncio.Task[PreparationEnqueueResult]] = set()
         self._claim_retry_delay_seconds = 1.0
 
     async def start(self) -> None:
@@ -52,7 +55,8 @@ class ReviewPreparationQueue:
             raise
 
     async def stop(self) -> None:
-        """Cancel all background workers."""
+        """Finish pending enqueues, then cancel all background workers."""
+        await asyncio.gather(*self._enqueue_tasks, return_exceptions=True)
         for worker in self._workers:
             worker.cancel()
 
@@ -121,6 +125,19 @@ class ReviewPreparationQueue:
                 return "already_queued"
             self._queued.add(key)
 
+        # Shielded: a client disconnect between the durable insert and the in-memory put
+        # would otherwise strand the job as "queued" until the next restart.
+        task = asyncio.create_task(
+            self._persist_and_queue(review_id, source_id, source_kind, source_value)
+        )
+        self._enqueue_tasks.add(task)
+        task.add_done_callback(self._enqueue_tasks.discard)
+        return await asyncio.shield(task)
+
+    async def _persist_and_queue(
+        self, review_id: str, source_id: str, source_kind: str, source_value: str
+    ) -> PreparationEnqueueResult:
+        key = (review_id, source_id)
         try:
             result = await self.repository.enqueue_preparation_job(
                 review_id, source_id, source_kind
@@ -128,12 +145,10 @@ class ReviewPreparationQueue:
             if result in {"newly_queued", "previously_failed_requeued"}:
                 await self._queue.put((review_id, source_id, source_kind, source_value))
             else:
-                async with self._queued_lock:
-                    self._queued.discard(key)
-            return result
-        except Exception:
-            async with self._queued_lock:
                 self._queued.discard(key)
+            return result
+        except BaseException:
+            self._queued.discard(key)
             raise
 
     async def _worker(self) -> None:
@@ -202,65 +217,92 @@ class ReviewPreparationQueue:
                 )
             except asyncio.CancelledError:
                 raise
-            except TimeoutError:
-                error = (
-                    f"Preparation timed out after {self.config.document_timeout_seconds} seconds"
-                )
-                self.logger.warning(
-                    error,
-                    extra={
-                        "review_id": review_id,
-                        "source_id": source_id,
-                        "source_kind": source_kind,
-                    },
-                )
-                if claimed:
-                    await self.repository.record_retrieval_attempt(
-                        review_id,
-                        source_id,
-                        source_kind,
-                        "failed",
-                        reason=error,
-                    )
-                    await self.repository.mark_job_finished(
-                        review_id=review_id,
-                        source_id=source_id,
-                        status="failed",
-                        error=error,
-                    )
             except Exception as exc:
-                # Log stable fields + the exception TYPE only. ``logger.exception``
-                # would render the message + traceback, which can carry a
-                # caller-influenced upstream body or PII.
-                self.logger.error(
-                    "Review preparation job failed",
-                    extra={
-                        "review_id": review_id,
-                        "source_id": source_id,
-                        "source_kind": source_kind,
-                        "error_type": type(exc).__name__,
-                    },
+                requeued = await self._handle_job_error(
+                    exc,
+                    claimed=claimed,
+                    review_id=review_id,
+                    source_id=source_id,
+                    source_kind=source_kind,
+                    source_value=source_value,
                 )
-                if claimed:
-                    await self.repository.mark_job_finished(
-                        review_id=review_id,
-                        source_id=source_id,
-                        status="failed",
-                        error=_error_message(exc),
-                    )
-                else:
-                    await self._requeue_after_claim_error(
-                        review_id=review_id,
-                        source_id=source_id,
-                        source_kind=source_kind,
-                        source_value=source_value,
-                    )
-                    requeued = True
             finally:
                 if not requeued:
                     async with self._queued_lock:
                         self._queued.discard((review_id, source_id))
                 self._queue.task_done()
+
+    async def _handle_job_error(
+        self,
+        exc: Exception,
+        *,
+        claimed: bool,
+        review_id: str,
+        source_id: str,
+        source_kind: str,
+        source_value: str,
+    ) -> bool:
+        """Record a failed job; return whether it was requeued. Never raises ``Exception``."""
+        job = {"review_id": review_id, "source_id": source_id, "source_kind": source_kind}
+        # Log stable fields + the exception TYPE only. ``logger.exception``
+        # would render the message + traceback, which can carry a
+        # caller-influenced upstream body or PII.
+        if not claimed:
+            # Includes a pool-acquire TimeoutError: the row is still "queued", so dropping
+            # it here would leave a job that every later enqueue calls "already_queued".
+            self.logger.error(
+                "Review preparation job failed", extra={**job, "error_type": type(exc).__name__}
+            )
+            await self._requeue_after_claim_error(
+                review_id=review_id,
+                source_id=source_id,
+                source_kind=source_kind,
+                source_value=source_value,
+            )
+            return True
+
+        if isinstance(exc, TimeoutError):
+            error = f"Preparation timed out after {self.config.document_timeout_seconds} seconds"
+            self.logger.warning(error, extra=job)
+            try:
+                await self.repository.record_retrieval_attempt(
+                    review_id, source_id, source_kind, "failed", reason=error
+                )
+            except Exception as record_exc:
+                self.logger.warning(
+                    "Review preparation attempt not recorded",
+                    extra={**job, "error_type": type(record_exc).__name__},
+                )
+        else:
+            error = _error_message(exc)
+            self.logger.error(
+                "Review preparation job failed", extra={**job, "error_type": type(exc).__name__}
+            )
+        await self._mark_failed(review_id=review_id, source_id=source_id, error=error)
+        return False
+
+    async def _mark_failed(self, *, review_id: str, source_id: str, error: str) -> None:
+        """Persist the failure, riding out a short database outage.
+
+        An exception here must not escape: it would end the worker task for good.
+        """
+        for attempt in range(_MARK_FAILED_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(self._claim_retry_delay_seconds * attempt)
+            try:
+                await self.repository.mark_job_finished(
+                    review_id=review_id, source_id=source_id, status="failed", error=error
+                )
+                return
+            except Exception as exc:
+                self.logger.error(
+                    "Review preparation job status not persisted",
+                    extra={
+                        "review_id": review_id,
+                        "source_id": source_id,
+                        "error_type": type(exc).__name__,
+                    },
+                )
 
     async def _requeue_after_claim_error(
         self,
