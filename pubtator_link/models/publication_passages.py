@@ -19,6 +19,7 @@ PassageDropReasonCode = Literal[
     "upstream_error",
 ]
 PublicationPassageSource = Literal["pubtator_abstract", "pubtator_full_bioc"]
+PassagePart = Literal["caption", "body", "footnote"]
 MAX_PUBLICATION_PASSAGE_CHARS = 50_000
 RECOMMENDED_CONTEXT_SAFETY_NUMERATOR = 6
 RECOMMENDED_CONTEXT_SAFETY_DENOMINATOR = 5
@@ -75,6 +76,8 @@ class PublicationPassage(BaseModel):
     text: str
     char_count: int
     source: PublicationPassageSource
+    table_index: int | None = None
+    part: PassagePart | None = None
 
 
 class PassageDropReason(BaseModel):
@@ -100,6 +103,8 @@ class PublicationContextEstimate(BaseModel):
     estimated_passages: int = Field(ge=0)
     estimated_chars: int = Field(ge=0)
     sections_by_pmid: dict[str, list[str]]
+    tables: int = Field(default=0, ge=0)
+    figures: int = Field(default=0, ge=0)
     recommended_mode: PublicationPassageMode
     warning: str | None = None
 
@@ -203,6 +208,8 @@ class MCPPublicationPassage(BaseModel):
     text: UntrustedText
     char_count: int
     source: PublicationPassageSource
+    table_index: int | None = None
+    part: PassagePart | None = None
 
 
 class MCPPublicationPassageResponse(BaseModel):

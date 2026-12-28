@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from pubtator_link.mcp.argument_aliases import ARTICLE_ID_PATTERN
 from pubtator_link.models.literature_graph import PMID_PATTERN
@@ -22,20 +22,28 @@ from pubtator_link.models.literature_graph import PMID_PATTERN
 # PubTator3 search `sections` filter — lowercase section labels.
 SearchSection = Literal["title", "abstract", "introduction", "methods", "results", "discussion"]
 
+
 # BioC passage section labels get_publication_passages / compute_publication_context filter on.
-# The passage service matches these case-insensitively; the schema declares the canonical uppercase
-# BioC labels so an out-of-set value is rejected instead of silently returning zero passages (S4).
-PassageSection = Literal[
-    "TITLE",
-    "ABSTRACT",
-    "INTRO",
-    "METHODS",
-    "RESULTS",
-    "DISCUSS",
-    "CONCL",
-    "FIG",
-    "TABLE",
-    "REF",
+# Accept any case from callers while advertising the canonical uppercase BioC enum so an
+# out-of-set value is still rejected instead of silently returning zero passages (S4, #279).
+def _upper_section(value: object) -> object:
+    return value.strip().upper() if isinstance(value, str) else value
+
+
+PassageSection = Annotated[
+    Literal[
+        "TITLE",
+        "ABSTRACT",
+        "INTRO",
+        "METHODS",
+        "RESULTS",
+        "DISCUSS",
+        "CONCL",
+        "FIG",
+        "TABLE",
+        "REF",
+    ],
+    BeforeValidator(_upper_section),
 ]
 
 # PubMed publication types PubTator3 indexes — Title-Case.

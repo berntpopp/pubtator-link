@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
 from html import unescape
 from typing import Any, Protocol, cast
 
@@ -12,6 +11,7 @@ from pubtator_link.models.publication_passages import (
     FailedPublicationPmid,
     PassageDropReason,
     PassageDropReasonCode,
+    PassagePart,
     PublicationContextEstimate,
     PublicationContextEstimateRequest,
     PublicationContextEstimateResponse,
@@ -22,7 +22,20 @@ from pubtator_link.models.publication_passages import (
     PublicationPassageResponse,
     PublicationPassageSource,
 )
-from pubtator_link.models.review_rerag import normalize_section, passage_id_for_pmid
+from pubtator_link.models.review_rerag import passage_id_for_pmid
+from pubtator_link.services.bioc_passages import (
+    SECTION_ALIASES,
+    ElementTracker,
+    StructureCounts,
+    element_keys_from_bioc,
+    extract_documents,
+    normalize_publication_section,
+    passage_part_from_bioc,
+    pmcid_from_document,
+    pmid_from_document,
+    section_from_passage,
+    string_or_none,
+)
 from pubtator_link.services.degradation import degraded_mode_from_coverage
 from pubtator_link.services.provenance import corpus_snapshot_date, stable_cache_key
 
@@ -33,15 +46,7 @@ class PublicationServiceLike(Protocol):
     async def export_publications_list(self, pmids: list[str], format: str, full: bool) -> Any: ...
 
 
-SECTION_ALIASES = {
-    "abstr": "abstract",
-    "abstract": "abstract",
-    "discuss": "discussion",
-    "concl": "conclusion",
-    "ref": "references",
-    "references": "references",
-    "table": "table",
-}
+__all__ = ["SECTION_ALIASES", "PublicationPassageService", "normalize_publication_section"]
 
 
 class PublicationPassageService:
@@ -73,21 +78,21 @@ class PublicationPassageService:
         except Exception:
             return self._export_failed_response(request)
 
-        documents = _extract_documents(export_data)
-        returned = {_pmid_from_document(document) for document in documents}
+        documents = extract_documents(export_data)
+        returned = {pmid_from_document(document) for document in documents}
         missing = [pmid for pmid in request.pmids if pmid not in returned]
         fallback_documents = await self._pubtator_abstract_documents(missing) if missing else []
-        fallback_pmids = {_pmid_from_document(document) for document in fallback_documents}
+        fallback_pmids = {pmid_from_document(document) for document in fallback_documents}
         available_sections: dict[str | None, set[str]] = {}
         for document in [*documents, *fallback_documents]:
-            available_sections.setdefault(_pmid_from_document(document), set()).update(
-                normalize_publication_section(_section_from_passage(passage))
+            available_sections.setdefault(pmid_from_document(document), set()).update(
+                normalize_publication_section(section_from_passage(passage))
                 for passage in document.get("passages", [])
                 if isinstance(passage, dict)
             )
         sections = self._effective_sections(request.mode, request.sections)
         max_per_pmid = self._effective_max_passages_per_pmid(request)
-        passages, dropped = self._compact_export(
+        passages, dropped, counts = self._compact_export(
             export_data={"documents": documents},
             pmids=request.pmids,
             source=source,
@@ -97,7 +102,7 @@ class PublicationPassageService:
             max_passages_per_pmid=max_per_pmid,
             per_section_cap=bool(request.sections),
         )
-        fallback_passages, fallback_dropped = self._compact_export(
+        fallback_passages, fallback_dropped, fallback_counts = self._compact_export(
             export_data={"documents": fallback_documents},
             pmids=request.pmids,
             source="pubtator_abstract",
@@ -109,8 +114,14 @@ class PublicationPassageService:
         )
         passages.extend(fallback_passages)
         dropped.extend(fallback_dropped)
+        structure = StructureCounts(
+            tables=counts.tables + fallback_counts.tables,
+            figures=counts.figures + fallback_counts.figures,
+        )
         if request.dry_run:
-            estimate = self._estimate_from_passages(passages, request.pmids, request.mode)
+            estimate = self._estimate_from_passages(
+                passages, request.pmids, request.mode, structure=structure
+            )
             coverage_by_pmid, coverage_reason_by_pmid, failed_pmids, warnings = (
                 self._coverage_summary(passages, request, fallback_pmids, available_sections)
             )
@@ -133,7 +144,9 @@ class PublicationPassageService:
             )
         passages, budget_drops = self._apply_char_budget(passages, request.max_chars)
         dropped.extend(budget_drops)
-        estimate = self._estimate_from_passages(passages, request.pmids, request.mode)
+        estimate = self._estimate_from_passages(
+            passages, request.pmids, request.mode, structure=structure
+        )
         coverage_by_pmid, coverage_reason_by_pmid, failed_pmids, warnings = self._coverage_summary(
             passages, request, fallback_pmids, available_sections, {d.pmid for d in budget_drops}
         )
@@ -207,13 +220,13 @@ class PublicationPassageService:
         except Exception:
             return []
         by_pmid: dict[str, list[dict[str, Any]]] = {}
-        for document in _extract_documents(export):
-            pmid = _pmid_from_document(document)
+        for document in extract_documents(export):
+            pmid = pmid_from_document(document)
             sections = document.get("sections")
             if pmid not in pmids or not isinstance(sections, dict):
                 continue
             for key, section in (("t", "title"), ("a", "abstract")):
-                text = _string_or_none(sections.get(key))
+                text = string_or_none(sections.get(key))
                 if text:
                     by_pmid.setdefault(pmid, []).append({"infons": {"type": section}, "text": text})
         return [{"id": pmid, "passages": passages} for pmid, passages in by_pmid.items()]
@@ -241,7 +254,7 @@ class PublicationPassageService:
                 warning="Publication export failed.",
             )
 
-        passages, _ = self._compact_export(
+        passages, _, structure = self._compact_export(
             export_data=export_data,
             pmids=request.pmids,
             source=source,
@@ -251,7 +264,9 @@ class PublicationPassageService:
             max_passages_per_pmid=self._effective_max_passages_per_pmid(request),
             per_section_cap=bool(request.sections),
         )
-        estimate = self._estimate_from_passages(passages, request.pmids, request.mode)
+        estimate = self._estimate_from_passages(
+            passages, request.pmids, request.mode, structure=structure
+        )
         warning = estimate.warning
         if request.full and warning is None:
             warning = "Full PubTator BioC can be large; compact passages are recommended."
@@ -263,6 +278,8 @@ class PublicationPassageService:
             estimated_passages=estimate.estimated_passages,
             estimated_chars=estimate.estimated_chars,
             sections_by_pmid=estimate.sections_by_pmid,
+            tables=estimate.tables,
+            figures=estimate.figures,
             recommended_mode=estimate.recommended_mode,
             warning=warning,
         )
@@ -277,30 +294,50 @@ class PublicationPassageService:
         include_references: bool,
         max_passages_per_pmid: int,
         per_section_cap: bool = False,
-    ) -> tuple[list[PublicationPassage], list[PassageDropReason]]:
+    ) -> tuple[list[PublicationPassage], list[PassageDropReason], StructureCounts]:
         section_filter = {normalize_publication_section(section) for section in sections}
         passages: list[PublicationPassage] = []
         dropped: list[PassageDropReason] = []
         # Explicit sections cap per (pmid, section) so TABLE is not starved by RESULTS (#244).
         per_pmid_counts: dict[tuple[str, str], int] = {}
+        total_tables = 0
+        total_figures = 0
 
-        for document in _extract_documents(export_data):
-            pmid = _pmid_from_document(document)
+        for document in extract_documents(export_data):
+            pmid = pmid_from_document(document)
             if pmid is None:
                 continue
-            pmcid = _pmcid_from_document(document)
+            pmcid = pmcid_from_document(document)
             section_counts: dict[str, int] = {}
+            table_tracker = ElementTracker()
+            figure_tracker = ElementTracker()
 
             for raw_passage in document.get("passages", []):
                 if not isinstance(raw_passage, dict):
                     continue
 
-                text = _string_or_none(raw_passage.get("text"))
+                text = string_or_none(raw_passage.get("text"))
                 if not text:
                     continue
                 text = unescape(text)
 
-                section = normalize_publication_section(_section_from_passage(raw_passage))
+                section = normalize_publication_section(section_from_passage(raw_passage))
+                table_index: int | None = None
+                part: PassagePart | None = None
+                if section == "table":
+                    figure_tracker.reset_run()
+                    part = passage_part_from_bioc(raw_passage)
+                    elem_id, file_name = element_keys_from_bioc(raw_passage)
+                    table_index = table_tracker.assign(part, elem_id, file_name)
+                elif section == "fig":
+                    table_tracker.reset_run()
+                    fig_part = passage_part_from_bioc(raw_passage)
+                    elem_id, file_name = element_keys_from_bioc(raw_passage)
+                    figure_tracker.assign(fig_part, elem_id, file_name)
+                else:
+                    table_tracker.reset_run()
+                    figure_tracker.reset_run()
+
                 section_index = section_counts.get(section, 0)
                 section_counts[section] = section_index + 1
                 passage_id = passage_id_for_pmid(pmid, section, section_index)
@@ -338,11 +375,16 @@ class PublicationPassageService:
                         text=text,
                         char_count=len(text),
                         source=source,
+                        table_index=table_index,
+                        part=part,
                     )
                 )
                 per_pmid_counts[cap_key] = current_count + 1
 
-        return passages, dropped
+            total_tables += table_tracker.count
+            total_figures += figure_tracker.count
+
+        return passages, dropped, StructureCounts(tables=total_tables, figures=total_figures)
 
     @staticmethod
     def _drop_reason_for_passage(
@@ -395,7 +437,9 @@ class PublicationPassageService:
         passages: list[PublicationPassage],
         pmids: list[str],
         mode: PublicationPassageMode,
+        structure: StructureCounts | None = None,
     ) -> PublicationContextEstimate:
+        counts = structure or StructureCounts()
         sections_by_pmid: dict[str, list[str]] = {pmid: [] for pmid in pmids}
         for passage in passages:
             sections = sections_by_pmid.setdefault(passage.pmid, [])
@@ -411,6 +455,8 @@ class PublicationPassageService:
             estimated_passages=len(passages),
             estimated_chars=estimated_chars,
             sections_by_pmid=sections_by_pmid,
+            tables=counts.tables,
+            figures=counts.figures,
             recommended_mode="compact_passages" if mode == "section_text" else mode,
             warning=warning,
         )
@@ -511,12 +557,6 @@ class PublicationPassageService:
         return "unknown", "no_passages_returned"
 
 
-def normalize_publication_section(section: str) -> str:
-    """Normalize PubTator section names with publication-specific aliases."""
-    normalized = normalize_section(section)
-    return SECTION_ALIASES.get(normalized, normalized)
-
-
 def _publication_passage_cache_key(request: PublicationPassageRequest) -> str:
     return stable_cache_key(
         "publication_passages",
@@ -531,69 +571,3 @@ def _publication_passage_cache_key(request: PublicationPassageRequest) -> str:
             "include_references": request.include_references,
         },
     )
-
-
-def _extract_documents(export_data: Any) -> list[dict[str, Any]]:
-    export_mapping = _response_mapping(export_data)
-    if export_mapping is None:
-        return []
-
-    nested_export_data = export_mapping.get("export_data")
-    candidates: list[Any] = [
-        export_mapping.get("documents"),
-        nested_export_data.get("documents") if isinstance(nested_export_data, Mapping) else None,
-    ]
-    for candidate in candidates:
-        if isinstance(candidate, list):
-            return [document for document in candidate if isinstance(document, dict)]
-    return []
-
-
-def _response_mapping(response: Any) -> Mapping[str, Any] | None:
-    if isinstance(response, Mapping):
-        return response
-
-    model_dump = getattr(response, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump()
-        if isinstance(dumped, Mapping):
-            return dumped
-
-    return None
-
-
-def _section_from_passage(passage: dict[str, Any]) -> str:
-    infons = passage.get("infons")
-    if not isinstance(infons, dict):
-        infons = {}
-
-    for key in ("section_type", "section", "type", "passage_type"):
-        value = infons.get(key) or passage.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-
-    return "body"
-
-
-def _pmid_from_document(document: dict[str, Any]) -> str | None:
-    value = document.get("pmid") or document.get("id") or document.get("_id")
-    if value is None:
-        return None
-
-    candidate = str(value).split("|", 1)[0]
-    return candidate if candidate.isdigit() else None
-
-
-def _pmcid_from_document(document: dict[str, Any]) -> str | None:
-    value = document.get("pmcid")
-    infons = document.get("infons")
-    if value is None and isinstance(infons, dict):
-        value = infons.get("pmcid")
-    return _string_or_none(value)
-
-
-def _string_or_none(value: Any) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
