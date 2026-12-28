@@ -617,3 +617,298 @@ async def test_budget_dropped_abstract_is_truncated_for_budget_not_title_only() 
     assert response.truncated_for_budget_pmids == ["2"]
     assert not response.failed_pmids
     assert any("max_chars" in warning and "2" in warning for warning in response.warnings)
+
+
+class TwoTablesAndFiguresService:
+    """BioC full text matching PMID 23248578: two tables (caption+body each) and two figures."""
+
+    async def export_publications_list(self, pmids: list[str], format: str, full: bool):
+        return {
+            "documents": [
+                {
+                    "id": "23248578",
+                    "infons": {"pmcid": "PMC3518823"},
+                    "passages": [
+                        {"infons": {"section_type": "TITLE", "type": "front"}, "text": "QB title"},
+                        {
+                            "infons": {
+                                "section_type": "TABLE",
+                                "type": "table_caption",
+                                "id": "T1",
+                            },
+                            "text": "QB centroids performance compared with random subsets.",
+                        },
+                        {
+                            "infons": {"section_type": "TABLE", "type": "table", "id": "T1"},
+                            "text": "Thresholds Comparison Coverage% (SD) ...",
+                        },
+                        {
+                            "infons": {
+                                "section_type": "TABLE",
+                                "type": "table_caption",
+                                "id": "T2",
+                            },
+                            "text": "Performance of QB centroids tested on split halves.",
+                        },
+                        {
+                            "infons": {"section_type": "TABLE", "type": "table", "id": "T2"},
+                            "text": "Thresholds Comparison Coverage% (SD) ...",
+                        },
+                        {
+                            "infons": {
+                                "section_type": "FIG",
+                                "type": "fig_title_caption",
+                                "id": "F1",
+                            },
+                            "text": "Figure 1 title.",
+                        },
+                        {
+                            "infons": {"section_type": "FIG", "type": "fig_caption", "id": "F1"},
+                            "text": "Figure 1 caption.",
+                        },
+                        {
+                            "infons": {"section_type": "FIG", "type": "fig_caption", "id": "F2"},
+                            "text": "Figure 2 caption.",
+                        },
+                    ],
+                }
+            ]
+        }
+
+
+@pytest.mark.asyncio
+async def test_table_passages_link_captions_bodies_and_report_counts() -> None:
+    """#279: caption and body share table_index and distinguish part; counts reflect articles."""
+    service = PublicationPassageService(TwoTablesAndFiguresService())
+
+    response = await service.get_passages(
+        PublicationPassageRequest(
+            pmids=["23248578"], sections=["TABLE"], include_tables=True, mode="section_text"
+        )
+    )
+
+    assert [(p.table_index, p.part) for p in response.passages] == [
+        (1, "caption"),
+        (1, "body"),
+        (2, "caption"),
+        (2, "body"),
+    ]
+    assert response.context_estimate.tables == 2
+    assert response.context_estimate.figures == 2
+
+    dumped = response.model_dump_mcp()
+    assert dumped["context_estimate"]["tables"] == 2
+    assert dumped["context_estimate"]["figures"] == 2
+    assert [(p["table_index"], p["part"]) for p in dumped["passages"]] == [
+        (1, "caption"),
+        (1, "body"),
+        (2, "caption"),
+        (2, "body"),
+    ]
+
+    dry = await service.get_passages(
+        PublicationPassageRequest(pmids=["23248578"], sections=["TABLE"], dry_run=True)
+    )
+    assert dry.context_estimate.tables == 2
+    assert dry.context_estimate.figures == 2
+
+    estimate = await service.estimate_context(
+        PublicationContextEstimateRequest(pmids=["23248578"], sections=["TABLE"])
+    )
+    assert estimate.tables == 2
+    assert estimate.figures == 2
+
+
+@pytest.mark.asyncio
+async def test_table_grouping_handles_unkeyed_footnotes_file_keys_and_conflicts() -> None:
+    """Grouping works with BioC id, file, adjacent caption->body->footnote, and key conflicts."""
+
+    class VariedTablesService:
+        async def export_publications_list(self, pmids: list[str], format: str, full: bool):
+            return {
+                "documents": [
+                    {
+                        "id": "555",
+                        "passages": [
+                            {"infons": {"section_type": "ABSTRACT"}, "text": "Abstract"},
+                            # Table 1: no id/file; caption -> body -> footnote
+                            {
+                                "infons": {"section_type": "TABLE", "type": "table_caption"},
+                                "text": "T1 cap",
+                            },
+                            {
+                                "infons": {"section_type": "TABLE", "type": "table"},
+                                "text": "T1 body",
+                            },
+                            {
+                                "infons": {"section_type": "TABLE", "type": "table_footnote"},
+                                "text": "T1 note",
+                            },
+                            # Table 2: caption has id, body has file (no id)
+                            {
+                                "infons": {
+                                    "section_type": "TABLE",
+                                    "type": "table_caption",
+                                    "id": "T2",
+                                },
+                                "text": "T2 cap",
+                            },
+                            {
+                                "infons": {
+                                    "section_type": "TABLE",
+                                    "type": "table",
+                                    "file": "t2.xml",
+                                },
+                                "text": "T2 body",
+                            },
+                            # Table 3 caption-only, then conflicting id Table 4 body-only
+                            {
+                                "infons": {
+                                    "section_type": "TABLE",
+                                    "type": "table_caption",
+                                    "id": "T3",
+                                },
+                                "text": "T3 cap",
+                            },
+                            {
+                                "infons": {
+                                    "section_type": "TABLE",
+                                    "type": "table",
+                                    "id": "T4",
+                                },
+                                "text": "T4 body",
+                            },
+                        ],
+                    }
+                ]
+            }
+
+    response = await PublicationPassageService(VariedTablesService()).get_passages(
+        PublicationPassageRequest(pmids=["555"], full=True, max_passages_per_pmid=20)
+    )
+
+    assert response.passages[0].table_index is None
+    assert response.passages[0].part is None
+    table_passages = [p for p in response.passages if p.section == "table"]
+    assert [(p.table_index, p.part) for p in table_passages] == [
+        (1, "caption"),
+        (1, "body"),
+        (1, "footnote"),
+        (2, "caption"),
+        (2, "body"),
+        (3, "caption"),
+        (4, "body"),
+    ]
+    assert response.context_estimate.tables == 4
+    assert response.context_estimate.figures == 0
+
+
+@pytest.mark.asyncio
+async def test_table_counts_and_indices_survive_passage_and_char_caps() -> None:
+    """Dropping table bodies under caps still reports true article table count and indices."""
+
+    class LargeTableBodyService:
+        async def export_publications_list(self, pmids: list[str], format: str, full: bool):
+            return {
+                "documents": [
+                    {
+                        "id": "777",
+                        "passages": [
+                            {
+                                "infons": {
+                                    "section_type": "TABLE",
+                                    "type": "table_caption",
+                                    "id": "T1",
+                                },
+                                "text": "Table 1 caption",
+                            },
+                            {
+                                "infons": {"section_type": "TABLE", "type": "table", "id": "T1"},
+                                "text": "X" * 1200,
+                            },
+                            {
+                                "infons": {
+                                    "section_type": "TABLE",
+                                    "type": "table_caption",
+                                    "id": "T2",
+                                },
+                                "text": "Table 2 caption",
+                            },
+                            {
+                                "infons": {"section_type": "TABLE", "type": "table", "id": "T2"},
+                                "text": "Table 2 body",
+                            },
+                        ],
+                    }
+                ]
+            }
+
+    response = await PublicationPassageService(LargeTableBodyService()).get_passages(
+        PublicationPassageRequest(pmids=["777"], sections=["TABLE"], max_chars=1000)
+    )
+
+    assert response.context_estimate.tables == 2
+    assert [(p.table_index, p.part) for p in response.passages] == [
+        (1, "caption"),
+        (2, "caption"),
+        (2, "body"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_mcp_sections_filter_accepts_case_insensitive_and_rejects_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#279: sections=['table'] is accepted on MCP passage tools; unknown labels stay rejected."""
+    from fastmcp import Client
+
+    import pubtator_link.mcp.tools.publications as publication_tools
+    from pubtator_link.mcp.facade import create_pubtator_mcp
+
+    passage_service = PublicationPassageService(TwoTablesAndFiguresService())
+
+    async def fake_service() -> PublicationPassageService:
+        return passage_service
+
+    monkeypatch.setattr(publication_tools, "get_publication_passage_service", fake_service)
+    mcp = create_pubtator_mcp(profile="full")
+
+    async with Client(mcp) as client:
+        passages_res = await client.call_tool(
+            "get_publication_passages",
+            {"pmids": ["23248578"], "sections": ["table"], "mode": "section_text"},
+            raise_on_error=False,
+        )
+        estimate_res = await client.call_tool(
+            "compute_publication_context",
+            {"pmids": ["23248578"], "sections": ["table"]},
+            raise_on_error=False,
+        )
+        bogus_res = await client.call_tool(
+            "get_publication_passages",
+            {"pmids": ["23248578"], "sections": ["__BOGUS__"]},
+            raise_on_error=False,
+        )
+
+    assert passages_res.is_error is False
+    assert passages_res.structured_content is not None
+    assert passages_res.structured_content["context_estimate"]["tables"] == 2
+    assert passages_res.structured_content["context_estimate"]["figures"] == 2
+    assert [(p["table_index"], p["part"]) for p in passages_res.structured_content["results"]] == [
+        (1, "caption"),
+        (1, "body"),
+        (2, "caption"),
+        (2, "body"),
+    ]
+
+    assert estimate_res.is_error is False
+    assert estimate_res.structured_content is not None
+    assert estimate_res.structured_content["result"]["tables"] == 2
+    assert estimate_res.structured_content["result"]["figures"] == 2
+
+    assert bogus_res.is_error is True
+    assert bogus_res.structured_content is not None
+    assert bogus_res.structured_content["error_code"] == "invalid_input"
+    assert "sections" in {
+        entry["field"] for entry in bogus_res.structured_content.get("field_errors") or []
+    }
